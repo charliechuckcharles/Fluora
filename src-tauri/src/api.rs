@@ -3,6 +3,7 @@
 use crate::slides::{self, Builder, Slice};
 use crate::setup::{self, Jobs};
 use crate::snaps;
+use crate::tiffread;
 use crate::store::{now, read_json, save_json, Store};
 use http::{Request, Response, StatusCode};
 use serde_json::{json, Value};
@@ -46,6 +47,8 @@ fn mime(path: &str) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
         "svg" => "image/svg+xml",
         "woff2" => "font/woff2",
         "json" => "application/json",
@@ -73,6 +76,14 @@ pub fn handle(app: &AppHandle, req: Request<Vec<u8>>) -> Resp {
                 "builtAt": read_json(&dir.join("index.json"), json!({}))["builtAt"]}))
         }
         "/api/snaps" => ok(snaps::list(&st.store.current_dir())),
+        "/api/references" => ok(references_list(&st.store.current_dir())),
+        p if p.starts_with("/ref/") => {
+            let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match std::fs::read(st.store.current_dir().join("references").join(&name)) {
+                Ok(b) => Response::builder().header("Content-Type", mime(&name)).header("Cache-Control", "max-age=3600").body(b).unwrap(),
+                Err(_) => not_found(),
+            }
+        }
         "/api/setup/status" => ok(serde_json::to_value(st.jobs.status()).unwrap()),
         p if p.starts_with("/snap/") => {
             // A snap's PNG or its thumbnail, only from inside the snaps folder
@@ -87,8 +98,22 @@ pub fn handle(app: &AppHandle, req: Request<Vec<u8>>) -> Resp {
         }
         p if p.starts_with("/img/") => {
             let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // ?o=1h etc.: the image turned and/or mirrored the way it's shown (see slides::orient_parts)
+            // ?c=rrggbb: a one-stain (greyscale) picture shown in that colour instead
+            let q = |k: &str| req.uri().query().unwrap_or("").split('&').find_map(|kv| kv.strip_prefix(k)).unwrap_or("").to_string();
+            let orient = q("o=");
+            let tint = slides::parse_hex(&format!("#{}", q("c=")));
+            // ?k=x0,y0,x1,y1: cropped to that part (fractions of the file, before turning)
+            let crop = {
+                let v: Vec<f64> = q("k=").split(',').filter_map(|x| x.parse().ok()).collect();
+                (v.len() == 4 && v[2] > v[0] && v[3] > v[1]).then(|| [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0), v[3].clamp(0.0, 1.0)])
+            };
             match std::fs::read(st.store.current_dir().join("images").join(&name)) {
-                Ok(b) => Response::builder().header("Content-Type", mime(&name)).header("Cache-Control", "max-age=60").body(b).unwrap(),
+                Ok(b) if (orient.is_empty() || orient == "0") && tint.is_none() && crop.is_none() => Response::builder().header("Content-Type", mime(&name)).header("Cache-Control", "max-age=60").body(b).unwrap(),
+                Ok(b) => match slides::orient_jpeg(&b, &orient, tint, crop) {
+                    Ok(j) => Response::builder().header("Content-Type", "image/jpeg").header("Cache-Control", "max-age=60").body(j).unwrap(),
+                    Err(_) => Response::builder().header("Content-Type", mime(&name)).header("Cache-Control", "max-age=60").body(b).unwrap(),
+                },
                 Err(_) => not_found(),
             }
         }
@@ -197,8 +222,9 @@ fn post(app: &AppHandle, st: &AppState, path: &str, req: Value) -> Resp {
             let f = dir.join("marks.json");
             let mut marks = read_json(&f, json!({}));
             let mut m = marks.get(id).cloned().filter(|v| v.is_object()).unwrap_or(json!({}));
-            // status: good / ok / bad; note; pick: picked for the Bouquet
-            for k in ["status", "note", "pick"] {
+            // status: good / ok / bad; note; pick: picked for the Bouquet; orient: how it's turned;
+            // crop: [left, top, right, bottom] as fractions of the file, for how it's shown
+            for k in ["status", "note", "pick", "orient", "crop"] {
                 if let Some(v) = req.get(k) {
                     m[k] = v.clone();
                 }
@@ -209,7 +235,13 @@ fn post(app: &AppHandle, st: &AppState, path: &str, req: Value) -> Resp {
                 m["pickedAt"] = json!(now());
             }
             let empty = |v: &Value| v.is_null() || v.as_str() == Some("");
-            if empty(&m["status"]) && empty(&m["note"]) && m["pick"] != json!(true) {
+            if empty(&m["orient"]) || m["orient"].as_str() == Some("0") {
+                m.as_object_mut().map(|o| o.remove("orient"));
+            }
+            if !m["crop"].as_array().is_some_and(|a| a.len() == 4) {
+                m.as_object_mut().map(|o| o.remove("crop"));
+            }
+            if empty(&m["status"]) && empty(&m["note"]) && m["pick"] != json!(true) && m.get("orient").is_none() && m.get("crop").is_none() {
                 marks.as_object_mut().map(|o| o.remove(id));
             } else {
                 m["updated"] = json!(now());
@@ -325,6 +357,7 @@ fn post(app: &AppHandle, st: &AppState, path: &str, req: Value) -> Resp {
         }
         "/api/projects" => projects(st, &req),
         "/api/snap-region" => snap_region(st, &dir, &req),
+        "/api/references" => references_post(st, &dir, &req),
         "/api/snap-save" => snap_save(st, &req),
         "/api/snaps" => snap_action(st, &dir, &req),
         "/api/log" => {
@@ -591,6 +624,65 @@ fn find_slice(dir: &Path, id: &str) -> Option<Slice> {
     slices.into_iter().find(|s| s.id == id)
 }
 
+// ---------------------------------------------------------------- reference templates
+
+/// Reference templates: pictures (an anatomy drawing, say) kept in the project's references/
+/// folder, each with the images laid over or beside it. references.json lists them.
+fn references_list(dir: &Path) -> Value {
+    let v = read_json(&dir.join("references").join("references.json"), json!({"refs": []}));
+    if v["refs"].is_array() { v } else { json!({"refs": []}) }
+}
+
+fn references_post(st: &AppState, dir: &Path, req: &Value) -> Resp {
+    use base64::Engine;
+    let folder = dir.join("references");
+    let _g = st.store.lock();
+    let mut all = references_list(dir);
+    let refs = all["refs"].as_array_mut().unwrap();
+    let id = req["id"].as_str().unwrap_or("").to_string();
+    match req["action"].as_str().unwrap_or("") {
+        "add" => {
+            let ext = match req["ext"].as_str().unwrap_or("") {
+                e @ ("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg") => e.to_string(),
+                _ => return err(400, "That isn't a picture Fluora can show (use PNG, JPEG, WebP, GIF or SVG)"),
+            };
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(req["data"].as_str().unwrap_or("")) else {
+                return err(400, "The picture didn't arrive");
+            };
+            let new_id = format!("r{}", (now() * 1000.0) as u64);
+            let file = format!("{new_id}.{ext}");
+            if let Err(e) = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(folder.join(&file), &bytes)) {
+                return err(500, &format!("Couldn't save the picture: {e}"));
+            }
+            let name = req["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Reference").trim().to_string();
+            refs.push(json!({"id": new_id, "name": name, "file": file, "w": req["w"], "h": req["h"], "items": [], "added": now()}));
+        }
+        "save" => match refs.iter_mut().find(|r| r["id"] == json!(id)) {
+            Some(r) => {
+                for k in ["items", "name", "view"] {
+                    if !req[k].is_null() {
+                        r[k] = req[k].clone();
+                    }
+                }
+            }
+            None => return err(404, "That reference isn't here any more"),
+        },
+        "delete" => {
+            if let Some(i) = refs.iter().position(|r| r["id"] == json!(id)) {
+                let r = refs.remove(i);
+                if let Some(f) = r["file"].as_str() {
+                    let _ = std::fs::remove_file(folder.join(Path::new(f).file_name().unwrap_or_default()));
+                }
+            }
+        }
+        _ => return err(400, "Unknown action"),
+    }
+    match std::fs::create_dir_all(&folder).and_then(|_| save_json(&folder.join("references.json"), &all)) {
+        Ok(()) => ok(all),
+        Err(e) => err(500, &format!("Couldn't save: {e}")),
+    }
+}
+
 // ---------------------------------------------------------------- snaps
 
 /// The pixels for a snap: the zoomed-in region, as sharp as the scanner's files allow.
@@ -600,7 +692,8 @@ fn snap_region(_st: &AppState, dir: &Path, req: &Value) -> Resp {
     let frac = [f("fx"), f("fy"), f("fw").max(1e-4), f("fh").max(1e-4)];
     let contrast = read_json(&dir.join("contrast.json"), json!({}));
     let channel = req["channel"].as_str().unwrap_or("merged");
-    match snaps::region(dir, &s, &contrast, frac, channel, f("want").max(200.0), req["bright"].as_f64().unwrap_or(1.0) as f32) {
+    match snaps::region(dir, &s, &contrast, frac, channel, f("want").max(200.0), req["bright"].as_f64().unwrap_or(1.0) as f32, req["orient"].as_str().unwrap_or(""),
+        req["colour"].as_bool().unwrap_or(false), req["maxPx"].as_f64().unwrap_or(60e6).clamp(1e6, 60e6)) {
         Ok(r) => Response::builder().header("Content-Type", "image/png").header("Cache-Control", "no-store")
             .header("X-Snap-Level", r.level.to_string())
             .header("X-Snap-Um", r.um_per_px.map(|u| u.to_string()).unwrap_or_default())
@@ -671,6 +764,42 @@ fn open_folder(path: &Path) {
     let _ = Command::new("xdg-open").arg(path).spawn();
 }
 
+/// The stack F opens in Fiji, made from the full-resolution file and kept in the project's
+/// cache. It's remade when Brightness & contrast has changed since; only the newest few are kept,
+/// as each is about a gigabyte.
+fn fiji_stack(dir: &Path, s: &Slice) -> Result<PathBuf, String> {
+    let cache = dir.join("cache");
+    let orient = read_json(&dir.join("marks.json"), json!({}))[&s.id]["orient"].as_str().unwrap_or("").to_string();
+    let tag = if orient.is_empty() || orient == "0" { String::new() } else { format!(" turned {orient}") };
+    let path = cache.join(format!("{}_Fiji stack{tag}.tif", s.id));
+    let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if let (Some(made), contrast) = (changed(&path), changed(&dir.join("contrast.json"))) {
+        if contrast.map_or(true, |c| c <= made) {
+            return Ok(path);
+        }
+    }
+    let ch = if s.split.is_empty() {
+        tiffread::read_window(Path::new(s.full_res().ok_or("no full-resolution file")?), None, 1)?
+    } else {
+        slides::read_split(s, None, 1)?
+    };
+    let mut ch = ch;
+    if ch.data.len() == s.channels.len() {
+        ch.filters = s.channels.iter().map(|c| c.filter.clone()).collect();
+    }
+    let _ = std::fs::create_dir_all(&cache);
+    slides::write_fiji_stack(s, &ch, &read_json(&dir.join("contrast.json"), json!({})), &orient, &path)?;
+    // keep the three newest stacks
+    let mut old: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&cache).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.contains("_Fiji stack") && n.ends_with(".tif") }))
+        .filter_map(|p| changed(&p).map(|t| (t, p))).collect()).unwrap_or_default();
+    old.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in old.into_iter().skip(3) {
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(path)
+}
+
 fn open(st: &AppState, dir: &Path, req: &Value) -> Resp {
     let id = req["id"].as_str().unwrap_or("");
     let Some(s) = find_slice(dir, id) else { return err(404, "That image isn’t in this project") };
@@ -681,7 +810,17 @@ fn open(st: &AppState, dir: &Path, req: &Value) -> Resp {
     }
     let what = req["what"].as_str().unwrap_or("");
     match what {
-        "fiji" | "fiji-channels" => {
+        "fiji" => {
+            // One window: each channel in its colour, then the merge, with a slider to step through
+            let path = match fiji_stack(dir, s) {
+                Ok(p) => p,
+                Err(e) => return err(500, &format!("Couldn't make the full-res stack: {e}")),
+            };
+            if open_with(&find_fiji(st), &[path.to_string_lossy().into_owned()]).is_err() {
+                return err(400, "Couldn't find Fiji. Install it, or set where it is in Settings.");
+            }
+        }
+        "fiji-channels" => {
             // The full-resolution exports when they exist, otherwise the scanner's own R1 TIFF
             let ex = Path::new(&s.folder).join(slides::EXPORT_FOLDER);
             let name = Path::new(&full).file_name().unwrap().to_string_lossy().into_owned();

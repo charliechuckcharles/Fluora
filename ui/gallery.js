@@ -1,8 +1,10 @@
-/* Gallery: the Good and Okay images as big pictures, four to a screen (2 × 2). Each scroll, or
-   ↑ / ↓, moves one screen. Click a picture to open it in the viewer. */
+/* Gallery: the Good and Okay images as big pictures, six to a screen (3 × 2). Each picture's box
+   is the shape of the picture, so there are no black bars. Each scroll, or ↑ / ↓, moves one
+   screen. Click a picture to open it in the viewer. */
 'use strict';
 
 const GAL = { show: 'both', stains: new Set(), conds: new Set(), picture: 'merged' };
+const GAL_PER = 6;
 // show: 'both' | 'good' | 'ok'; stains / conds: none picked = all; picture: 'merged' | 'channel'
 
 const galMark = (s, show = GAL.show) => { const st = markOf(s.id).status; return show === 'both' ? st === 'good' || st === 'ok' : st === show; };
@@ -27,7 +29,7 @@ function renderGallery() {
   const condChips = conds.map(c => `<button class="chip cond-${esc(c)} ${GAL.conds.has(c) ? 'on' : ''}" data-act="gal-cond" data-v="${esc(c)}">${esc(c)}<span class="n">${forConds.filter(s => s.condition === c).length}</span></button>`).join('');
   const chips = stains.map(([st, c]) => `<button class="chip ${GAL.stains.has(st) ? 'on' : ''}" data-act="gal-stain" data-v="${esc(st)}" ${c ? '' : 'disabled'}>${dot(st)}${esc(stainShort(st))}<span class="n">${c}</span></button>`).join('');
   const pages = [];
-  for (let i = 0; i < list.length; i += 4) pages.push(list.slice(i, i + 4));
+  for (let i = 0; i < list.length; i += GAL_PER) pages.push(list.slice(i, i + GAL_PER));
   el.innerHTML = `<div class="gal-bar">
       <div class="seg gal-seg">${seg('both', 'Good + Okay')}${seg('good', '✓ Good')}${seg('ok', '~ Okay')}</div>
       <div class="chips gal-stains">${chips}${GAL.stains.size ? '<button class="chip" data-act="gal-stain" data-v="">Any stain</button>' : ''}</div>
@@ -36,8 +38,9 @@ function renderGallery() {
         <button class="${GAL.picture === 'merged' || !GAL.stains.size ? 'on' : ''}" data-act="gal-picture" data-v="merged">Merged</button>
         <button class="${GAL.picture === 'channel' && GAL.stains.size ? 'on' : ''}" data-act="gal-picture" data-v="channel" ${GAL.stains.size ? '' : 'disabled'}>${
           GAL.stains.size ? esc([...GAL.stains].map(stainShort).join(' / ')) + ' only' : 'Channel only'}</button></div>
+      ${GAL.picture === 'channel' && GAL.stains.size ? chanLookHtml() : ''}
       <span class="gal-page mono" id="gal-page"></span>
-      <span class="gal-hint">Scroll or press <kbd>↑</kbd> <kbd>↓</kbd> for the next four · Click a picture to open it</span></div>
+      <span class="gal-hint">Scroll or press <kbd>↑</kbd> <kbd>↓</kbd> for the next six · Click a picture to open it</span></div>
     <div class="gal-scroll" id="gal-scroll">${pages.length ? pages.map(p => `<section class="gal-pagebox">${p.map(galCell).join('')}</section>`).join('')
       : `<div class="empty"><div><div class="big">${GAL.stains.size ? 'No images with that stain here' : `Nothing marked ${GAL.show === 'ok' ? 'okay' : GAL.show === 'good' ? 'good' : 'good or okay'} yet`}</div>
          <div>${GAL.stains.size ? 'Pick another stain, or click <b>Any stain</b>.' : 'Mark images with <kbd>G</kbd> or <kbd>O</kbd> in the viewer and they show up here.'}</div></div></div>`}</div>`;
@@ -70,10 +73,12 @@ function galWheel(e) {
 function galCell(s) {
   const m = markOf(s.id);
   const ch = galChannel(s);
-  return `<figure class="gal-cell ${m.status}" data-act="gal-open" data-id="${s.id}" ${m.note ? `title="${esc(m.note)}"` : ''}>
+  // the picture's shape (width / height), cropped and turned as it's shown
+  const [sw, sh] = shownSize(s), ar = sw / sh || 1;
+  return `<div class="gal-slot"><figure class="gal-cell ${m.status}" style="--ar:${ar.toFixed(4)}" data-act="gal-open" data-id="${s.id}" ${m.note ? `title="${esc(m.note)}"` : ''}>
     <img src="${imgUrl(s.id, ch || 'merged')}" alt="${slideName(s.slide)} image ${s.im}" loading="lazy" draggable="false">${typeof pickBadge === 'function' ? pickBadge(m.pick) : ''}
     <figcaption><b>${slideName(s.slide)} · IM${pad(s.im)}</b>${ch ? `<span class="gal-ch">${dot(ch)}${esc(stainName(ch))} only</span>` : ''}<span>${esc([s.block, s.condition].filter(Boolean).join(' · '))}</span>
-      ${pillFor(m.status)}${m.note ? `<em>✎ ${esc(m.note)}</em>` : ''}</figcaption></figure>`;
+      ${pillFor(m.status)}${m.note ? `<em>✎ ${esc(m.note)}</em>` : ''}</figcaption></figure></div>`;
 }
 
 function galPageLabel() {

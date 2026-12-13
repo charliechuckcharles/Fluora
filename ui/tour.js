@@ -14,8 +14,8 @@ const TOURS = {
       body: 'Show only the ones still to review, or one condition, stain or slide. The bar under each slide fills in as you mark its images.' },
     { target: '.logo-fl', title: 'Your project’s flower',
       body: 'It opens a little more with every image you mark, and is in full bloom when you’ve reviewed them all. Hover over it to see how far you’ve got.' },
-    { target: '.tabs', title: 'Five ways to look',
-      body: '<b>Slides</b> to review. <b>Gallery</b> shows your good and okay images side by side. <b>Board</b> lets you drag images into groups, e.g. for a figure. <b>Snaps</b> keeps the zoomed-in pictures you take. <b>Bouquet</b> shows off the very best ones you pick.' },
+    { target: '.tabs', title: 'Six ways to look',
+      body: '<b>Slides</b> to review. <b>Gallery</b> shows your good and okay images side by side. <b>Board</b> lets you drag images into groups, e.g. for a figure. <b>Snaps</b> keeps the zoomed-in pictures you take. <b>Bouquet</b> shows off the very best ones you pick. <b>Reference</b> lays your images over an anatomy drawing, to see where they are.' },
     { target: '[data-act="contrast"]', title: 'Make stains comparable',
       body: 'One brightness and contrast setting per stain, used for every image, so conditions can be compared fairly by eye. Your original files are never changed.' },
     { target: '#help-btn', title: 'Help is here',
@@ -31,7 +31,9 @@ const TOURS = {
     { target: '#viewer .pickbtn', title: 'Pick the very best',
       body: 'Click the flower, or press <kbd>P</kbd>, to pick an image or a snap for your <b>Bouquet</b>: a showcase of the best of the project.' },
     { target: '#viewer .channels', title: 'One stain at a time',
-      body: 'Look at each stain on its own in black and white, or all of them merged. Keys <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>… and <kbd>M</kbd> for merged.' },
+      body: 'Look at each stain on its own, in black and white or in its colour (<kbd>C</kbd> switches), or all of them merged. Keys <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>… and <kbd>M</kbd> for merged.' },
+    { target: '#viewer .orient', title: 'Turn, mirror and crop',
+      body: 'Turn the image (<kbd>R</kbd>), mirror it (<kbd>H</kbd> <kbd>V</kbd>) or crop away empty space (<kbd>K</kbd>). It’s shown that way everywhere in Fluora; the original file isn’t changed.' },
   ],
 };
 
@@ -80,6 +82,8 @@ function showStep() {
   if (!step) { endTour(); return; }
   const n = steps.length, i = TOUR.i;
   const el = stepTarget(step);
+  // bring a target that's scrolled out of sight (low in the viewer's side panel) into view
+  el?.scrollIntoView?.({ block: 'nearest' });
   const root = $('#tour');
   root.hidden = false;
   root.innerHTML = `${el ? '<div class="tour-hole"></div>' : '<div class="tour-dim"></div>'}
@@ -146,7 +150,8 @@ function maybeViewerTips() {
 
 const KEYS = [
   ['← →', 'Previous / next image'], ['G  O  X', 'Mark good, okay, not good, and go to the next'], ['1 – 9', 'Show one stain'],
-  ['M', 'Merged (all stains)'], ['S', 'Snap what you see'], ['P', 'Pick for your Bouquet'], ['B', 'Add to the board'], ['F', 'Open full resolution in Fiji'],
+  ['M', 'Merged (all stains)'], ['C', 'One stain in black and white, or in its colour'],
+  ['R', 'Turn right (⇧ R: left)'], ['H  V', 'Mirror left–right, top–bottom'], ['K', 'Crop (Enter: done)'], ['S', 'Snap what you see'], ['P', 'Pick for your Bouquet'], ['B', 'Add to the board'], ['F', 'Open full resolution in Fiji'],
   ['⇧ F', 'Open each channel in Fiji'], ['Scroll', 'Zoom in and out'], ['Double-click', 'Fit the image to the window'], ['Esc', 'Close'],
 ];
 
@@ -170,9 +175,11 @@ function helpDialog() {
         'The flower opens as you mark images: full bloom means every image has been reviewed.',
       ])}
       ${sec('Looking closer', [
-        'Scroll to zoom and drag to move. Pick a stain to see it on its own in black and white.',
+        'Scroll to zoom and drag to move. Zoomed in, the full-resolution detail loads in after a moment (with the lab drive connected).',
+        'Pick a stain to see it on its own, in black and white or in its colour from the merge (<b>C</b> switches).',
+        '<b>Turn, mirror &amp; crop</b> shows an image the way round you want it, without the empty space. <b>Trim dead space</b> finds the tissue for you. It’s saved with the image and used everywhere in Fluora; the file itself, and what Fiji opens, stay whole.',
         '<b>Screen brightness</b> only changes your view. <b>Brightness &amp; contrast</b> changes the saved previews for a whole stain, so every image is shown the same way.',
-        '<b>Open in Fiji</b> opens the original full-resolution file (on the lab drive this needs the VPN).',
+        '<b>Open in Fiji</b> (<b>F</b>) opens the full-resolution image as one stack: each channel in its colour, then the merge, with a slider to step through them (on the lab drive this needs the VPN).',
       ])}
       ${sec('Snaps', [
         'Zoom in on something worth keeping and press <b>S</b>. The snap is made from the full-resolution file, with a scale bar.',
@@ -192,6 +199,11 @@ function helpDialog() {
         '<b>Board</b>: drag images and snaps from the left, make groups (double-click empty space), and copy a group’s list for your notes.',
         '<b>Gallery</b>: your good and okay images side by side, by stain.',
         '<b>Good snap list</b>: every image marked good, by slide, ready to copy.',
+      ])}
+      ${sec('Reference', [
+        'Add an anatomy drawing or diagram: the <b>＋ Add a picture</b> button, drop a file, or copy a picture in your web browser and press <b>⌘V</b> in the Reference tab.',
+        'Drag your images and snaps onto it. They’re see-through, so the drawing shows beneath; move, resize and turn them to line them up, or put them beside it.',
+        'Each picture keeps its own layout, on this computer.',
       ])}
       <section class="help-sec"><h3>Keyboard shortcuts <span>in the image viewer</span></h3>
         <dl class="help-keys">${KEYS.map(([k, d]) => `<dt>${k.split('  ').map(x => `<kbd>${x}</kbd>`).join(' ')}</dt><dd>${d}</dd>`).join('')}</dl></section>

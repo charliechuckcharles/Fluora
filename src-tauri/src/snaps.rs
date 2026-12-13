@@ -38,14 +38,14 @@ pub struct Region {
     pub source: &'static str,
 }
 
-pub fn region(project: &Path, s: &Slice, contrast: &Value, frac: [f64; 4], channel: &str, want: f64, bright: f32) -> Result<Region, String> {
+pub fn region(project: &Path, s: &Slice, contrast: &Value, frac: [f64; 4], channel: &str, want: f64, bright: f32, orient: &str, colour: bool, max_px: f64) -> Result<Region, String> {
     let [pw, ph] = s.preview_size;
-    let full_w = if s.full_size[0] > 0 { s.full_size[0] } else { pw };
+    let full_w = s.full_wh()[0].max(pw);
     // Sizes sharper than the preview, coarsest first; stop at the first that's sharp enough
     let mut finer: Vec<(u32, [u32; 2])> = if s.split.is_empty() {
         s.levels.keys().map(|l| (*l, s.size_of(*l))).filter(|(_, sz)| sz[0] > pw).collect()
     } else {
-        vec![(1, s.full_size)].into_iter().filter(|(_, sz)| sz[0] > pw).collect()
+        vec![(1, s.full_wh())].into_iter().filter(|(_, sz)| sz[0] > pw).collect()
     };
     finer.sort_unstable_by_key(|(_, sz)| sz[0]);
     let long_at = |sz: [u32; 2]| (frac[2] * sz[0] as f64).max(frac[3] * sz[1] as f64);
@@ -53,8 +53,8 @@ pub fn region(project: &Path, s: &Slice, contrast: &Value, frac: [f64; 4], chann
     let mut pick: Option<(u32, [u32; 2])> = None;
     if long_at([pw, ph]) < want {
         for c in finer {
-            if px_at(c.1) > 60e6 {
-                break; // more than ~60 megapixels: too big to be worth it
+            if px_at(c.1) > max_px {
+                break; // too many pixels to be worth it
             }
             pick = Some(c);
             if long_at(c.1) >= want {
@@ -85,13 +85,15 @@ pub fn region(project: &Path, s: &Slice, contrast: &Value, frac: [f64; 4], chann
     if ch.data.len() == s.channels.len() {
         ch.filters = s.channels.iter().map(|c| c.filter.clone()).collect();
     }
-    let rgb = slides::compose(s, &ch, contrast, only, bright);
+    let rgb = slides::compose(s, &ch, contrast, only, bright, colour);
+    // `frac` is in the file's own orientation; the picture comes back turned as it's shown
+    let (rgb, ow, oh) = slides::orient_rgb(rgb, ch.w, ch.h, orient);
     let mut png = vec![];
     PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
-        .write_image(&rgb, ch.w, ch.h, ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
+        .write_image(&rgb, ow, oh, ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
     // µm per pixel of what was read: the full-resolution size scaled by how much smaller it is
     let um = s.um_per_px.map(|u| u * full_w as f64 / width.max(1) as f64);
-    Ok(Region { png, w: ch.w, h: ch.h, level, um_per_px: um, source })
+    Ok(Region { png, w: ow, h: oh, level, um_per_px: um, source })
 }
 
 // ---------------------------------------------------------------- saving

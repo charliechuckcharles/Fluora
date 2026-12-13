@@ -85,7 +85,7 @@ function bqCard(it) {
 
 // Height of a card for its width (so columns can be balanced before the images load)
 function itemAspect(it) {
-  const [w, h] = it.kind === 'image' ? it.s.previewSize || [1, 1] : [it.x.width || 1, it.x.height || 1];
+  const [w, h] = it.kind === 'image' ? shownSize(it.s) : [it.x.width || 1, it.x.height || 1];
   return h / Math.max(1, w);
 }
 

@@ -104,7 +104,20 @@ impl Slice {
             return *s;
         }
         let f = 2u32.pow(level.saturating_sub(1));
-        [self.full_size[0].div_ceil(f), self.full_size[1].div_ceil(f)]
+        let full = self.full_wh();
+        [full[0].div_ceil(f), full[1].div_ceil(f)]
+    }
+    /// Full-resolution width and height. Projects made by the earlier Python app don't record
+    /// it, so then it's worked out from the preview and which scanner size the preview is.
+    pub fn full_wh(&self) -> [u32; 2] {
+        if self.full_size[0] > 0 {
+            return self.full_size;
+        }
+        if let Some(s) = self.sizes.get(&1) {
+            return *s;
+        }
+        let f = 2u32.pow(self.preview_level.saturating_sub(1));
+        [self.preview_size[0] * f, self.preview_size[1] * f]
     }
 }
 
@@ -523,7 +536,8 @@ fn stain_colors(s: &Slice, ch: &Channels) -> Vec<(String, [f32; 3])> {
 
 /// The colour picture of some channels, as RGB bytes: the merge of every shown channel, or one
 /// stain in greyscale. `bright` is the viewer's screen brightness.
-pub fn compose(s: &Slice, ch: &Channels, contrast: &Value, only: Option<&str>, bright: f32) -> Vec<u8> {
+/// `colour` shows a single stain in its merge colour instead of greyscale.
+pub fn compose(s: &Slice, ch: &Channels, contrast: &Value, only: Option<&str>, bright: f32, colour: bool) -> Vec<u8> {
     let n = (ch.w * ch.h) as usize;
     let mut rgb = vec![0f32; n * 3];
     for (px, (stain, col)) in ch.data.iter().zip(stain_colors(s, ch)) {
@@ -535,7 +549,7 @@ pub fn compose(s: &Slice, ch: &Channels, contrast: &Value, only: Option<&str>, b
             continue;
         }
         let table = lut(&c);
-        let col = if only.is_some() { [1.0f32; 3] } else { col };
+        let col = if only.is_some() && !colour { [1.0f32; 3] } else { col };
         for (i, &v) in px.iter().enumerate() {
             let x = table[v as usize] * bright;
             rgb[i * 3] += x * col[0];
@@ -544,6 +558,197 @@ pub fn compose(s: &Slice, ch: &Channels, contrast: &Value, only: Option<&str>, b
         }
     }
     rgb.iter().map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8).collect()
+}
+
+/// How an image is turned for showing, as saved with its marks: quarter turns clockwise (0–3),
+/// then "h" when it's also mirrored left–right (applied before turning). "" or "0" = as scanned.
+/// Every rotation and flip comes down to one of these eight. The files themselves never change.
+pub fn orient_parts(code: &str) -> (u32, bool) {
+    let r = code.chars().next().and_then(|c| c.to_digit(10)).unwrap_or(0) % 4;
+    (r, code.contains('h'))
+}
+
+/// Turns an RGB picture (w × h) as `code` says; returns it with its new width and height.
+pub fn orient_rgb(rgb: Vec<u8>, w: u32, h: u32, code: &str) -> (Vec<u8>, u32, u32) {
+    let (r, flip) = orient_parts(code);
+    if r == 0 && !flip {
+        return (rgb, w, h);
+    }
+    let Some(mut im) = image::RgbImage::from_raw(w, h, rgb) else { return (vec![], 0, 0) };
+    if flip {
+        image::imageops::flip_horizontal_in_place(&mut im);
+    }
+    let im = match r {
+        1 => image::imageops::rotate90(&im),
+        2 => { image::imageops::rotate180_in_place(&mut im); im }
+        3 => image::imageops::rotate270(&im),
+        _ => im,
+    };
+    let (w, h) = im.dimensions();
+    (im.into_raw(), w, h)
+}
+
+/// The same for an image file's bytes (the app's preview and thumbnail JPEGs), as a JPEG.
+/// `crop` (left, top, right, bottom as fractions of the file, before turning) keeps only that part,
+/// and `tint` colours a greyscale picture (one stain) in that stain's colour first.
+pub fn orient_jpeg(bytes: &[u8], code: &str, tint: Option<[u8; 3]>, crop: Option<[f64; 4]>) -> Result<Vec<u8>, String> {
+    let (r, flip) = orient_parts(code);
+    let mut im = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    if let Some([x0, y0, x1, y1]) = crop {
+        let (w, h) = (im.width() as f64, im.height() as f64);
+        let (l, t) = ((x0 * w).floor().clamp(0.0, w - 1.0), (y0 * h).floor().clamp(0.0, h - 1.0));
+        let (rr, b) = ((x1 * w).ceil().clamp(l + 1.0, w), (y1 * h).ceil().clamp(t + 1.0, h));
+        im = im.crop_imm(l as u32, t as u32, (rr - l) as u32, (b - t) as u32);
+    }
+    if let Some(c) = tint {
+        let g = im.to_luma8();
+        let (w, h) = g.dimensions();
+        let rgb: Vec<u8> = g.into_raw().into_iter().flat_map(|v| c.map(|k| ((v as u16 * k as u16 + 127) / 255) as u8)).collect();
+        im = image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, rgb).ok_or("bad size")?);
+    }
+    if flip {
+        im = im.fliph();
+    }
+    im = match r { 1 => im.rotate90(), 2 => im.rotate180(), 3 => im.rotate270(), _ => im };
+    let mut out = vec![];
+    let color = if im.color().channel_count() == 1 { ExtendedColorType::L8 } else { ExtendedColorType::Rgb8 };
+    let raw = if color == ExtendedColorType::L8 { im.to_luma8().into_raw() } else { im.to_rgb8().into_raw() };
+    JpegEncoder::new_with_quality(&mut out, 90).encode(&raw, im.width(), im.height(), color).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The full-resolution stack Fiji opens with F: one slice per channel in its own colour, then the
+/// merge as the last slice, with the same colours and contrast as Fluora shows. Fiji shows it as
+/// one window with a slider at the bottom. Each slice is labelled (DAPI, GAF, …, Merged) and the
+/// pixel size is kept, so Fiji's scale bar and measurements are in µm.
+pub fn write_fiji_stack(s: &Slice, ch: &Channels, contrast: &Value, orient: &str, path: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let n = (ch.w * ch.h) as usize;
+    let colors = stain_colors(s, ch);
+    let looks: Vec<(String, [f32; 3], Contrast, Vec<f32>)> = ch.data.iter().zip(colors).map(|(px, (stain, col))| {
+        let c = contrast_for(contrast, &stain, px);
+        let table = lut(&c);
+        (stain, col, c, table)
+    }).collect();
+    let mut labels: Vec<String> = looks.iter().map(|l| l.0.clone()).collect();
+    labels.push("Merged".into());
+    let pages = labels.len();
+    let (w, h) = if orient_parts(orient).0 % 2 == 1 { (ch.h, ch.w) } else { (ch.w, ch.h) };
+    let page_bytes = n as u64 * 3;
+    // ImageJ's slice labels: a small header ("IJIJ", then "labl" and how many), then each label
+    // in UTF-16, all little-endian like the rest of the file
+    let mut meta: Vec<u8> = vec![];
+    meta.extend_from_slice(&0x494a_494au32.to_le_bytes());
+    meta.extend_from_slice(&0x6c61_626cu32.to_le_bytes());
+    meta.extend_from_slice(&(pages as u32).to_le_bytes());
+    let mut counts = vec![meta.len() as u32];
+    for l in &labels {
+        let b: Vec<u8> = l.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        counts.push(b.len() as u32);
+        meta.extend_from_slice(&b);
+    }
+    let desc = format!("ImageJ=1.54p\nimages={pages}\nslices={pages}\n{}loop=false\n\0", if ch.um.is_some() { "unit=micron\n" } else { "" });
+    let res: Vec<u8> = {
+        let d = ch.um.map(|um| (um * 1_000_000.0).round().max(1.0) as u32).unwrap_or(1_000_000);
+        [1_000_000u32.to_le_bytes(), d.to_le_bytes()].concat()
+    };
+    // Laid out the way ImageJ saves stacks, which is how it expects to read them: all the
+    // directories first, then the slices back to back
+    let ifds = |data_start: u64| -> Vec<u8> {
+        let mut out: Vec<u8> = vec![];
+        let mut at = 8u64;
+        for p in 0..pages {
+            let le32 = |v: u32| v.to_le_bytes().to_vec();
+            let mut e: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+                (256, 4, 1, le32(w)), (257, 4, 1, le32(h)),
+                (258, 3, 3, [8u16, 8, 8].iter().flat_map(|v| v.to_le_bytes()).collect()),
+                (259, 3, 1, 1u16.to_le_bytes().to_vec()), (262, 3, 1, 2u16.to_le_bytes().to_vec()),
+            ];
+            if p == 0 {
+                e.push((270, 2, desc.len() as u32, desc.as_bytes().to_vec()));
+            }
+            e.extend([
+                (273, 4, 1, le32((data_start + p as u64 * page_bytes) as u32)),
+                (277, 3, 1, 3u16.to_le_bytes().to_vec()), (278, 4, 1, le32(h)),
+                (279, 4, 1, le32(page_bytes as u32)),
+                (282, 5, 1, res.clone()), (283, 5, 1, res.clone()),
+                (284, 3, 1, 1u16.to_le_bytes().to_vec()), (296, 3, 1, 1u16.to_le_bytes().to_vec()),
+            ]);
+            if p == 0 {
+                e.push((50838, 4, counts.len() as u32, counts.iter().flat_map(|c| c.to_le_bytes()).collect()));
+                e.push((50839, 1, meta.len() as u32, meta.clone()));
+            }
+            let table = 2 + 12 * e.len() as u64 + 4;
+            let mut extra: Vec<u8> = vec![];
+            let mut ifd: Vec<u8> = (e.len() as u16).to_le_bytes().to_vec();
+            for (tag, ty, count, data) in &e {
+                ifd.extend(tag.to_le_bytes());
+                ifd.extend(ty.to_le_bytes());
+                ifd.extend(count.to_le_bytes());
+                if data.len() <= 4 {
+                    let mut v = data.clone();
+                    v.resize(4, 0);
+                    ifd.extend(v);
+                } else {
+                    ifd.extend(((at + table + extra.len() as u64) as u32).to_le_bytes());
+                    extra.extend(data);
+                    if extra.len() % 2 == 1 {
+                        extra.push(0);
+                    }
+                }
+            }
+            let next = if p + 1 < pages { at + table + extra.len() as u64 } else { 0 };
+            ifd.extend((next as u32).to_le_bytes());
+            ifd.extend(extra);
+            at += ifd.len() as u64;
+            out.extend(ifd);
+        }
+        out
+    };
+    let head_len = 8 + ifds(0).len() as u64;
+    if head_len + page_bytes * pages as u64 > u32::MAX as u64 {
+        return Err("This image is too big for one Fiji stack (over 4 GB). Use Shift+F to open the channels.".into());
+    }
+    let part = path.with_extension("tif.part");
+    {
+        let mut f = BufWriter::new(File::create(&part).map_err(|e| e.to_string())?);
+        f.write_all(b"II\x2a\x00\x08\x00\x00\x00").map_err(|e| e.to_string())?;
+        f.write_all(&ifds(head_len)).map_err(|e| e.to_string())?;
+        let mut rgb = vec![0u8; n * 3];
+        for page in 0..pages {
+            if page < looks.len() {
+                let (_, col, _, table) = &looks[page];
+                for (i, &v) in ch.data[page].iter().enumerate() {
+                    let x = table[v as usize];
+                    for k in 0..3 {
+                        rgb[i * 3 + k] = ((x * col[k]).clamp(0.0, 1.0) * 255.0) as u8;
+                    }
+                }
+            } else {
+                for i in 0..n {
+                    let mut acc = [0f32; 3];
+                    for (c, (_, col, ct, table)) in looks.iter().enumerate() {
+                        if !ct.show {
+                            continue;
+                        }
+                        let x = table[ch.data[c][i] as usize];
+                        for k in 0..3 {
+                            acc[k] += x * col[k];
+                        }
+                    }
+                    for k in 0..3 {
+                        rgb[i * 3 + k] = (acc[k].clamp(0.0, 1.0) * 255.0) as u8;
+                    }
+                }
+            }
+            // turned the way it's shown in Fluora (a no-op when it isn't turned); same size either way
+            let (page_rgb, _, _) = orient_rgb(std::mem::take(&mut rgb), ch.w, ch.h, orient);
+            f.write_all(&page_rgb).map_err(|e| e.to_string())?;
+            rgb = page_rgb;
+        }
+        f.flush().map_err(|e| e.to_string())?;
+    }
+    fs::rename(&part, path).map_err(|e| e.to_string())
 }
 
 pub fn render(s: &Slice, ch: &Channels, contrast: &Value, img_dir: &Path) -> Result<(), String> {

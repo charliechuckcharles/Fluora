@@ -50,13 +50,21 @@ files and to unpack CZI files.
 - **Projects**: separate sets of images, each with their own marks, notes, board and snaps.
 - **Review**: open an image, mark it good / okay / not good (`G` `O` `X`), write notes. The
   project's flower opens as you go.
-- **Look closer**: zoom, one stain at a time, one brightness and contrast setting per stain so
-  conditions compare fairly, and open the full-resolution file in Fiji.
+- **Look closer**: zoom, and the full-resolution detail loads in as you zoom in (with the lab
+  drive connected); one stain at a time; one brightness and contrast setting per stain so
+  conditions compare fairly. Press **F** to open the full-resolution image in Fiji as one stack,
+  each channel and then the merge, with a slider to step through them.
+- **Turn, mirror & crop** (`R` `H` `V` `K`): show an image the way round you want it, without the
+  empty space around the tissue (**Trim dead space** finds it for you). Used everywhere in
+  Fluora; the original file, and what Fiji opens, stay whole.
+- **One stain in colour** (`C`): a single stain in black and white, or in its colour from the merge.
 - **Snaps** (`S`): exactly the view you're looking at, made from the full-resolution file, with a
   scale bar. Each snap remembers where it came from, also inside the PNG file.
 - **Board**: drag images and snaps into groups, e.g. for a figure, and copy each group's list.
-- **Gallery**: your good and okay images side by side.
+- **Gallery**: your good and okay images side by side, six at a time.
 - **Bouquet** (`P` to pick): a showcase of the best images and snaps of the project.
+- **Reference**: add an anatomy drawing (upload, drop or paste) and lay your images over it,
+  see-through, or beside it, to see where in the body they are.
 - **Works offline**: previews are kept on your computer, so browsing doesn't need the VPN.
 
 Images can be slide-scanner pyramids (`G[R1]`, `G[R2]`, …), single-size images of any size,

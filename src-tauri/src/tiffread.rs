@@ -73,19 +73,28 @@ impl Reader {
                 let end = ((strip as u32 + 1) * rps).min(y1);
                 let line = w as u64 * spp as u64 * bps;
                 let start = p.offsets.get(strip).ok_or("Bad strip table")? + (row - strip as u32 * rps) as u64 * line + x0 as u64 * spp as u64 * bps;
-                // full-width: the rows are one block on disk; cropped: one read per row
-                let full = rw == w;
-                let want = if full { line * (end - row) as u64 } else { rw as u64 * spp as u64 * bps };
-                for r in 0..if full { 1 } else { (end - row) as u64 } {
-                    let mut buf = vec![0u8; want as usize];
-                    self.raw.seek(SeekFrom::Start(start + r * line)).map_err(|e| e.to_string())?;
+                // The rows of a strip are one block on disk. Read them in a few big pieces (up to
+                // 64 MB) and cut out the columns wanted: on the lab drive each read is a trip over
+                // the network, so one read per row is far slower than reading a little extra.
+                let piece = ((64u64 << 20) / line).max(1) as u32;
+                let row_bytes = rw as u64 * spp as u64 * bps;
+                let mut r0 = row;
+                while r0 < end {
+                    let r1 = (r0 + piece).min(end);
+                    let n = (r1 - r0) as u64;
+                    let mut buf = vec![0u8; ((n - 1) * line + row_bytes) as usize];
+                    self.raw.seek(SeekFrom::Start(start + (r0 - row) as u64 * line)).map_err(|e| e.to_string())?;
                     self.raw.read_exact(&mut buf).map_err(|e| e.to_string())?;
-                    if bps == 2 {
-                        let be = self.big_endian;
-                        out.extend(buf.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }));
-                    } else {
-                        out.extend(buf.iter().map(|&x| (x as u16) << 8 | x as u16));
+                    for r in 0..n {
+                        let b = &buf[(r * line) as usize..(r * line + row_bytes) as usize];
+                        if bps == 2 {
+                            let be = self.big_endian;
+                            out.extend(b.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }));
+                        } else {
+                            out.extend(b.iter().map(|&x| (x as u16) << 8 | x as u16));
+                        }
                     }
+                    r0 = r1;
                 }
                 row = end;
             }

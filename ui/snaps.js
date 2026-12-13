@@ -57,20 +57,24 @@ async function takeSnap() {
     const x0 = Math.max(0, -S.v.x / k), y0 = Math.max(0, -S.v.y / k);
     const x1 = Math.min(nw, (st.clientWidth - S.v.x) / k), y1 = Math.min(nh, (st.clientHeight - S.v.y) / k);
     if (x1 - x0 < 4 || y1 - y0 < 4) { toast('Nothing of the image is on screen to snap.'); return; }
-    const frac = { fx: x0 / nw, fy: y0 / nh, fw: (x1 - x0) / nw, fh: (y1 - y0) / nh };
+    // what's on screen, as shown; and the same area in the file's own orientation
+    const shown = { fx: x0 / nw, fy: y0 / nh, fw: (x1 - x0) / nw, fh: (y1 - y0) / nh };
+    const orient = orientOf(s.id), frac = vRect(shown, s.id, true);
     const screenLong = Math.max(x1 - x0, y1 - y0) * k * (devicePixelRatio || 1);
-    const want = Math.min(3000, Math.max(2000, screenLong));
+    // Always the sharpest file there is (full resolution), unless the area is so big that would
+    // be over ~40 megapixels; then the sharpest size that fits
+    const want = 1e9, maxPx = 40e6;
     st.classList.add('flash'); setTimeout(() => st.classList.remove('flash'), 350);
-    toast(`<span class="spin"></span>Making the snap…`, 0);
+    toast(`<span class="spin"></span>Making the snap from the full-resolution file… Over the VPN this can take a little while.`, 0);
     const r = await fetch('/api/snap-region', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: s.id, channel: S.v.channel, ...frac, want, bright: S.v.bright }) });
+      body: JSON.stringify({ id: s.id, channel: S.v.channel, ...frac, want, maxPx, bright: S.v.bright, orient, colour: CHAN_COLOUR }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
     const source = r.headers.get('X-Snap-Source'), level = +r.headers.get('X-Snap-Level');
     const umNative = parseFloat(r.headers.get('X-Snap-Um')) || null;
     const bmp = await createImageBitmap(await r.blob());
-    // Never smaller than what was on screen, never bigger than 4000 px across
+    // Kept at the file's own pixels (never smaller than what was on screen)
     const long = Math.max(bmp.width, bmp.height);
-    const scale = long < screenLong ? screenLong / long : long > 4000 ? 4000 / long : 1;
+    const scale = long < screenLong ? screenLong / long : 1;
     const W = Math.round(bmp.width * scale), H = Math.round(bmp.height * scale);
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const ctx = cv.getContext('2d');
@@ -80,11 +84,12 @@ async function takeSnap() {
     const barUm = umPerPx ? drawScaleBar(ctx, W, H, umPerPx) : null;
     // sent as text: the app window drops binary uploads to its own address
     const png = cv.toDataURL('image/png').split(',')[1];
-    const [fullW, fullH] = fullSizeOf(s);
+    // the snapped area's size in the file, turned the way it's shown
+    const [areaW, areaH] = [frac.fw * fullSizeOf(s)[0], frac.fh * fullSizeOf(s)[1]][oParts(orient)[0] % 2 ? 'reverse' : 'slice']();
     const now = new Date(), p2 = n => String(n).padStart(2, '0');
     const meta = { slice: s.id, slide: s.slide, im: s.im, block: s.block, cond: s.cond, condition: s.condition, stains: (s.channels || []).map(c => c.stain),
-      channel: S.v.channel, channelLabel: chanLabel(S.v.channel), region: frac, width: W, height: H, umPerPx, scaleBarUm: barUm,
-      widthUm: s.umPerPx ? frac.fw * fullW * s.umPerPx : null, heightUm: s.umPerPx ? frac.fh * fullH * s.umPerPx : null,
+      channel: S.v.channel, channelLabel: chanLabel(S.v.channel), colour: S.v.channel !== 'merged' && CHAN_COLOUR, region: frac, orient, width: W, height: H, umPerPx, scaleBarUm: barUm,
+      widthUm: s.umPerPx ? areaW * s.umPerPx : null, heightUm: s.umPerPx ? areaH * s.umPerPx : null,
       level, source, bright: S.v.bright, contrast: Object.fromEntries((s.channels || []).map(c => [c.stain, S.data.contrast[c.stain]])),
       fullResFile: (s.levels['1'] || '').split(/[\\/]/).pop(),
       stamp: `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}` };
@@ -129,7 +134,9 @@ function goToSource(x) {
   openViewer(x.slice, filtered().some(f => f.id === x.slice) ? filtered().map(f => f.id) : [x.slice]);
 }
 function zoomToRegion() {
-  const r = S.v.region, st = $('#stage'), img = $('#vimg');
+  const st = $('#stage'), img = $('#vimg');
+  // snaps remember their area in the file's own orientation: show it the way the image is turned now
+  const r = S.v.region && vRect(S.v.region, S.v.id);
   S.v.region = null;
   if (!r || !img?.naturalWidth) return fit();
   const nw = img.naturalWidth, nh = img.naturalHeight;
